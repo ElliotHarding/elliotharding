@@ -4687,7 +4687,13 @@ const B = {
   map_death: ['Cut. Back to the shrine.', 'And cut. Back to the shrine.', 'Down. The shrine has you.'],
   map_death_killer: ['{killer} got you. Back to the shrine.', 'Cut. {killer} wins that one.'],
   map_death_boss: ['{killer} wins this round. Again?', 'Cut. {killer} is still standing.'],
-  sealed: ['Sealed. That needs an ability you do not have yet.', 'A sealed door. Come back when you can open it.']
+  sealed: ['Sealed. That needs an ability you do not have yet.', 'A sealed door. Come back when you can open it.'],
+  // the camera build: what it notices about you (senseui.js)
+  cam_on: ['Camera on. Now I can see my audience.', 'I can see you now. The footage never leaves your machine.'],
+  cam_smile: ['Was that a smile? I\'ll take it.', 'You smiled. That goes in the next draft.', 'That got a smile. More like it, then.'],
+  cam_away: ['Eyes up here.', 'Lost you for a second there.', 'Was something more interesting than my level?'],
+  cam_paused: ['You looked away, so I paused. Take your time.', 'Paused. I don\'t play to an empty room.'],
+  cam_focus: ['You\'ve gone very still. Good sign.', 'Locked in. I\'ll keep it coming.', 'Not a blink. You\'re in it now.']
 };
 // how important each moment is: 3 always speaks and interrupts, 2 speaks when the last line has had its time,
 // 1 waits longer and speaks only some of the time
@@ -4696,8 +4702,9 @@ const PRI = { start_first: 3, start: 3, start_killer: 3, start_record: 3, watch:
   adapt: 2, return: 2, return_kept: 2, combo: 2, combo_big: 2, record: 2, hit_last: 2, hit_mech: 2, retire: 2,
   steady: 1, near: 1, slam: 1, hit: 1, heart: 1, drop_beat: 1,
   map_first: 3, map_back: 3, area_new: 3, area_pick: 3, area_back: 3, boss_wake: 3, boss_dead: 3, gain_ability: 3, gain_relic: 3, gain_heart: 3,
-  map_death: 3, map_death_killer: 3, map_death_boss: 3, boss_phase: 2, sealed: 2, shrine: 1 };
-const CHANCE = { steady: 0.5, near: 0.3, hit: 0.5, slam: 0.7, heart: 0.8, shrine: 0.7 };
+  map_death: 3, map_death_killer: 3, map_death_boss: 3, boss_phase: 2, sealed: 2, shrine: 1,
+  cam_on: 3, cam_paused: 3, cam_smile: 2, cam_away: 2, cam_focus: 1 };
+const CHANCE = { steady: 0.5, near: 0.3, hit: 0.5, slam: 0.7, heart: 0.8, shrine: 0.7, cam_smile: 0.6, cam_away: 0.5, cam_focus: 0.6 };
 const GAP = { 1: 10, 2: 4.5 };      // seconds since the last line before a moment of this priority may speak
 const KIND_NAME = { spike: 'a spike', saw: 'a saw', pit: 'a pit', walker: 'a walker', drone: 'a drone', turret: 'a turret', hopper: 'a hopper',
   roller: 'a roller', wall: 'a wall', gate: 'the gate' };
@@ -7754,6 +7761,10 @@ function speak(text) {
     window.speechSynthesis.speak(u);
   } catch (e) { /* speech unavailable */ }
 }
+// Listeners for what the Director learns from (the camera build's senseui.js): 'sample' when a chunk or room has just
+// been scored, before its score is shown, and 'vote' when the player votes. A listener may nudge the Director.
+const signals = [];
+function signal(kind, d) { for (const f of signals) { try { f(kind, d); } catch (e) { /* a listener's problem stays its own */ } } }
 // moments that are about the player's own run: the bot's run in watch mode gets no commentary on them
 const RUN_TALK = new Set(['start', 'hit', 'near', 'combo', 'heart', 'slam', 'over', 'record']);
 // Tell the Director something happened. Returns true if it said something (so the caller can skip its own toast).
@@ -7911,7 +7922,7 @@ function onEvents() {
         }
         break;
       }
-      case 'sample': { const h = upHist(ev.chunk.id); h.y = ev.y; saveProfile(false); break; }
+      case 'sample': { const h = upHist(ev.chunk.id); signal('sample', { id: ev.chunk.id }); const sv = director.find(ev.chunk.id); h.y = sv ? sv.y : ev.y; saveProfile(false); break; }
       case 'gameover': {
         if (watch) { game.reset(); pilot.reset(); if (Snd.hasTrack) Snd.trackRestart(); Snd.isolate(false); break; }     // the bot stumbled three times: just start it again
         Snd.over(); Snd.music(false); buzz('death');
@@ -7936,6 +7947,7 @@ function vote(sign) {
   if (mode === 'map') { if (MapUI()) MapUI().vote(sign); return; }
   const c = game.vote(sign);
   if (!c) return;
+  signal('vote', { id: c.id, sign });
   const hv = upHist(c.id); hv.vote = sign;
   const sv = director.find(c.id); if (sv) hv.y = sv.y;
   if (watch) { watchVotes++; $('watchVotes').textContent = watchVotes + (watchVotes === 1 ? ' vote so far' : ' votes so far'); }
@@ -9865,7 +9877,8 @@ window.FlowHost = {
   get director() { return director; }, vg, hist, upHist, saveProfile, updatePanel, showTitle,
   get state() { return state; }, set state(v) { state = v; },
   get mode() { return mode; }, setMode,
-  talk, drawLine, hush, pause, resume,
+  talk, drawLine, hush, pause, resume, vote, signal, onSignal(f) { signals.push(f); },
+  get watch() { return watch; }, get duet() { return !!mp; },
   setNote(n) { lastNote = n || 'warming up'; },
   get line() { return line; }
 };
@@ -10106,7 +10119,7 @@ function onEvents() {
       case 'shot': Snd.note(76, 0, 0.08, 'square', 0.018, 60); break;
       case 'rock': shake = Math.max(shake, 0.25); burst(ev.r.x, 445, 8, hue + 20, 140, 0.4, 3, 45); break;
       case 'sealed': if (!ev.boss) { Haptics.buzz('sealed'); toast = { text: 'Sealed. It needs ' + (FM.ABIL_INFO[ev.gate] ? FM.ABIL_INFO[ev.gate].name : 'an ability') + '.', t: 0, life: 2.6 }; talk('sealed', {}); } break;
-      case 'sample': { const hv = host.upHist(ev.sid); hv.y = ev.y; break; }
+      case 'sample': { const hv = host.upHist(ev.sid); host.signal('sample', { id: ev.sid }); const sv = host.director.find(ev.sid); hv.y = sv ? sv.y : ev.y; break; }
       default: break;
     }
   }
@@ -10674,6 +10687,7 @@ function vote(sign) {
   if (!mg || host.state !== 'play') return;
   const r = mg.vote(sign);
   if (!r) return;
+  host.signal('vote', { id: r.id, sign });
   const hv = host.upHist(r.id); hv.vote = sign;
   const s = host.director.find(r.id); if (s) hv.y = s.y;
   const said = talk('vote', { sign });
