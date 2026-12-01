@@ -242,6 +242,8 @@ canvas#spark { display: block; width: 100%; height: 72px; }
 .mode.watchc { grid-column: 1 / -1; padding: 18px 18px 16px; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--raise)); }
 .mode.watchc b { font-size: 22px; }
 .mode.watchc span { font-size: 13px; color: var(--text); opacity: 0.85; }
+div.mode.watchc { cursor: default; }
+.mode.watchc .wpick { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; opacity: 1; }
 .ov-card .howto { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
 .ov-card .howto summary { cursor: pointer; color: var(--text); margin-bottom: 8px; }
 .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 10px; }
@@ -5689,7 +5691,9 @@ function exitDoor(R, h) {
   return -1;
 }
 // Plays one script from one start. Records where it lands (a segment), which door it leaves by, and its path.
-function simulate(R, S, abil, start, s, out) {
+// settle (the bot's planner): a landing only counts if the hero can stop there, letting go of everything, without
+// sliding off the end of the ledge
+function simulate(R, S, abil, start, s, out, mods, settle) {
   // the solver plays on a copy of the tiles: a dash or slam may break cracked tiles, and that must not stick
   const h = newHero(start.x, start.y);
   h.vx = start.vx || 0; h.vy = start.vy || 0; h.onGround = !!start.ground; h.face = s.d || s.walk || 1;
@@ -5698,15 +5702,35 @@ function simulate(R, S, abil, start, s, out) {
   let left = false;
   const maxF = s.wallFlip || s.wallSame ? 150 : 100;
   for (let f = 0; f < maxF; f++) {
-    const ev = stepHero(h, SDT, scriptInput(s, f, h, st), R, abil, NOMODS);
+    const ev = stepHero(h, SDT, scriptInput(s, f, h, st), R, abil, mods || NOMODS);
     if (ev.broke) { for (const [c, r] of ev.broke) setTile(R, c, r, CRACK); }
     if (ev.spike || hitsHz(R, h)) return;
     if (f % 4 === 0) pts.push(h.x, h.y - HH / 2);
     const ex = exitDoor(R, h);
-    if (ex !== -2) { if (ex >= 0) out.push({ door: ex, pts }); return; }
+    if (ex !== -2) { if (ex >= 0) out.push({ door: ex, pts, n: f }); return; }
     if (h.onGround) {
       const sg = segAt(R, S, h);
-      if (sg !== start.seg) { if (sg >= 0 && !got.has(sg)) { got.add(sg); out.push({ seg: sg, pts }); } if (!s.walk) return; }
+      if (sg !== start.seg) {
+        if (sg >= 0 && !got.has(sg)) {
+          got.add(sg);
+          let x = h.x, stays = true;
+          if (settle && !s.walk) {
+            // well inside the ledge for the distance it takes to stop: no need to play it out
+            const g = S.segs[sg], stop = h.vx * h.vx / (2 * DEC_G) + 2, end = h.x + Math.sign(h.vx) * stop;
+            if (R.wind || end < g.c0 * TS + 15 || end > (g.c1 + 1) * TS - 15) {
+              const q = Object.assign({}, h), idle = { x: 0, jump: false, jumpH: false, dash: false, down: false, downP: false };
+              for (let k = 0; k < 14 && stays; k++) {
+                const e2 = stepHero(q, SDT, idle, R, abil, mods || NOMODS);
+                if (e2.spike || !q.onGround || segAt(R, S, q) !== sg) stays = false;
+                else if (Math.abs(q.vx) < 1 && !R.wind) break;
+              }
+              x = q.x;
+            } else x = end;
+          }
+          if (stays) out.push({ seg: sg, pts, x, n: f });
+        }
+        if (!s.walk) return;
+      }
       else if (left && !s.walk) return;
     } else left = true;
   }
@@ -5765,6 +5789,16 @@ function* solveIter(R, abil) {
     if (!reach) reach = rr;
     for (let j = 0; j < R.doors.length; j++) if (open[j] && !rr.doors.has(j)) { ok = false; why = 'door ' + R.doors[i].side + ' cannot reach door ' + R.doors[j].side; break; }
   }
+  // no traps: wherever you can get to, every open door can still be reached from there (a floor you can drop to but
+  // never climb back from would leave a player stuck for good, with nothing there to even fall on)
+  if (ok) {
+    const all = new Set();
+    for (let i = 0; i < R.doors.length; i++) if (open[i]) for (const s of reachFrom(entries[i]).segs) all.add(s);
+    for (const s of all) {
+      const rr = reachFrom([s]);
+      if (R.doors.some((d, j) => open[j] && !rr.doors.has(j))) { ok = false; why = 'a ledge with no way out (row ' + S.segs[s].r + ')'; break; }
+    }
+  }
   if (!R.doors.length) ok = false;
   return { ok, why, S, reach, arcs };
 }
@@ -5787,7 +5821,26 @@ function furnish(world, area, room, R, sol, ge, rng) {
   const nearDoor = (g) => { for (let c = g.c0; c <= g.c1; c++) if (doorCells.has(g.r * R.cols + c)) return true; return false; };
   const centre = (g) => ({ x: (g.c0 + g.c1 + 1) / 2 * TS, y: (g.r + 1) * TS });
   const roomy = segs.filter((g) => g.c1 - g.c0 >= 2 && !nearDoor(g));
-  const spotFor = () => (roomy.length ? centre(roomy.splice(Math.floor(rng() * roomy.length), 1)[0]) : segs.length ? centre(segs[Math.floor(rng() * segs.length)]) : { x: R.cols * TS / 2, y: FLOOR * TS });
+  // Places for the shrine, a portal, a pick-up: a roomy ledge if there is one. Never two within reach of each other
+  // (a shrine on the way-back portal sent you back the moment you pressed Up), so a spot too close to one already
+  // used gives way to the standing place farthest from all of them.
+  const used = [];
+  const far = (p) => used.every((q) => Math.abs(q.x - p.x) > 110 || Math.abs(q.y - p.y) > 90);
+  const take = (p) => { used.push(p); return p; };
+  const spotFor = () => {
+    let p;
+    if (roomy.length) p = centre(roomy.splice(Math.floor(rng() * roomy.length), 1)[0]);
+    else if (segs.length) p = centre(segs[Math.floor(rng() * segs.length)]);
+    else return take({ x: R.cols * TS / 2, y: FLOOR * TS });
+    if (far(p)) return take(p);
+    let best = p, bd = -1;
+    for (const g of segs) for (let c = g.c0; c <= g.c1; c++) {
+      const q = { x: c * TS + 15, y: (g.r + 1) * TS };
+      const d = Math.min(...used.map((u) => Math.hypot(u.x - q.x, u.y - q.y))) - (doorCells.has(g.r * R.cols + c) ? 200 : 0);
+      if (d > bd) { bd = d; best = q; }
+    }
+    return take(best);
+  };
   let key = 0;
   const keyed = (e) => { e.key = 'k' + key++; if (room.taken.indexOf(e.key) < 0) R.ents.push(e); return e; };
   if (room.kind === 'boss') {
@@ -5918,6 +5971,7 @@ const BOSS_SIZE = { charger: [74, 56], leaper: [62, 62], gunner: [66, 50], swoop
 const ENT_BOX = { crawler: [28, 20], spiker: [28, 22], hopper: [26, 24], flyer: [28, 22], turret: [24, 26] };
 const ARENA_L = TS, ARENA_R = W - TS, ARENA_Y = FLOOR * TS;
 const PRESSES = ['jump', 'dash', 'downP', 'interact'];
+const noInput = () => ({ x: 0, jump: false, jumpH: false, dash: false, down: false, downP: false, interact: false, up: false });
 
 class MapGame {
   constructor(director, saved, seed) {
@@ -6055,6 +6109,8 @@ class MapGame {
 
   // ------------------------------------------------ the Director's side
   scoreVisit(death) {
+    // the bot is playing (Watch mode): how it fares says nothing about the viewer. Only their votes teach the Director.
+    if (this.watch) { this.visit = null; return; }
     const v = this.visit, room = this.room;
     if (!v || !room || this.t - v.t0 < 1.5 || !room.g) return;
     this.visit = null;
@@ -6220,6 +6276,11 @@ class MapGame {
       if (this.pending) { this.acc = 0; break; }
     }
     this.alpha = this.acc / SDT;
+  }
+  // exactly one fixed step: the bot decides once per step, as the solver's scripts expect
+  stepOnce(inp) {
+    if (this.pending) return;
+    this.step(Object.assign(noInput(), inp));
   }
   step(inp) {
     const h = this.hero, dt = SDT;
@@ -6542,8 +6603,408 @@ class MapGame {
   }
 }
 
+// ---------------------------------------------------------------- the bot
+// MapBot plays Explore (Watch mode, and the tests). Two layers of planning:
+// - across the area: the nearest room not yet seen, then the boss, then the portal the Director picked;
+// - inside a room: the solver's own graph (standing segments joined by scripted inputs played through the real
+//   stepHero), searched for the cheapest way to the door or thing it wants. It plays one script, then plans again from
+//   wherever it landed, so a knock-back, a moving platform or a relic that changes the physics only costs a re-plan.
+//   A script that keeps missing is dropped for the rest of the visit.
+// Bosses get a controller of their own: keep clear, jump what comes along the floor, and stomp the boss from above,
+// above all while it rests. Decides once per fixed step (MapGame.stepOnce), as the scripts were recorded.
+
+// the room as the hero meets it: its built tiles, with the gates open that the hero's abilities open
+function planTiles(R, abil) {
+  const P = { cols: R.cols, w: R.w, t: R.t.slice(), gm: R.gm, wind: R.wind, doors: R.doors, hz: R.hz };
+  for (const d of R.doors) if (d.gate && abil[d.gate]) openGateTiles(P, d);
+  return P;
+}
+// The room's move graph: every scripted move from every start the solver uses, with where it lands and how long it takes.
+function* planIter(P, abil, mods) {
+  const S = segmentsOf(P), scripts = scriptsFor(abil), E = [], run = RUN * mods.run;
+  for (const g of S.segs) {
+    const starts = [];
+    for (let c = g.c0; c <= g.c1; c += 3) starts.push(c);
+    if (starts[starts.length - 1] !== g.c1) starts.push(g.c1);
+    const long = g.c1 - g.c0 >= 2;
+    for (const c of starts) {
+      const runs = [[0, scripts]];
+      if (c === g.c1 && long) runs.push([run, scripts.filter((s) => (s.d || s.walk) > 0)]);
+      if (c === g.c0 && long) runs.push([-run, scripts.filter((s) => (s.d || s.walk) < 0)]);
+      for (const [vx, list] of runs) for (const s of list) {
+        const out = [];
+        simulate(P, S, abil, { x: c * TS + 15, y: (g.r + 1) * TS, ground: true, seg: g.id, vx }, s, out, mods, true);
+        for (const o of out) E.push({ id: E.length, from: g.id, c, vx, s, to: o.seg !== undefined ? o.seg : -1, door: o.door !== undefined ? o.door : -1, x: o.x, n: o.n });
+      }
+      yield;
+    }
+  }
+  const out = S.segs.map(() => []);
+  for (const e of E) out[e.from].push(e);
+  return { P, S, E, out };
+}
+// Cheapest way from (seg0, x0) to a goal: { door } or { seg, x }. Returns the first move ({ e: null } = just walk), or null.
+function route(G, seg0, x0, goal, banned) {
+  const n = G.S.segs.length, dist = new Float64Array(n).fill(Infinity), ax = new Float64Array(n), via = new Array(n).fill(null), done = new Uint8Array(n);
+  const walkF = (a, b) => Math.abs(a - b) / RUN * 60;
+  dist[seg0] = 0; ax[seg0] = x0;
+  let best = Infinity, end = null;
+  for (;;) {
+    let u = -1, m = Infinity;
+    for (let i = 0; i < n; i++) if (!done[i] && dist[i] < m) { m = dist[i]; u = i; }
+    if (u < 0 || m >= best) break;
+    done[u] = 1;
+    if (goal.seg === u) { const c = m + walkF(ax[u], goal.x); if (c < best) { best = c; end = { seg: u, e: null }; } }
+    for (const e of G.out[u]) {
+      if (banned && (banned.get(e.id) || 0) >= 2) continue;
+      const c = m + walkF(ax[u], e.c * TS + 15) + e.n + (e.vx ? 8 : 0) + 6;
+      if (e.door >= 0) { if (e.door === goal.door && c < best) { best = c; end = { seg: u, e }; } }
+      else if (e.to >= 0 && c < dist[e.to]) { dist[e.to] = c; ax[e.to] = e.x; via[e.to] = e; }
+    }
+  }
+  if (!end) return null;
+  if (end.seg === seg0) return { e: end.e, cost: best };
+  let e = via[end.seg];
+  while (e.from !== seg0) e = via[e.from];
+  return { e, cost: best };
+}
+// the segment a thing standing (or floating just above the floor) at (x, y) sits on
+function segNear(G, x, y) {
+  const { P, S } = G, r0 = Math.round(y / TS) - 1, c0 = Math.floor(x / TS);
+  for (const r of [r0, r0 + 1, r0 - 1]) for (const c of [c0, c0 - 1, c0 + 1]) {
+    if (r < 0 || r >= ROWS - 1 || c < 0 || c >= P.cols) continue;
+    const s = S.seg[r * P.cols + c];
+    if (s >= 0) return s;
+  }
+  return -1;
+}
+// a speed that arrives at tx without running past it (input x can be anything from -1 to 1)
+function steerTo(h, tx, run) {
+  const dx = tx - h.x;
+  if (Math.abs(dx) < 1.5) return 0;
+  if (h.vx * dx < 0 && Math.abs(h.vx) > 40) return 0;     // moving the wrong way: letting go brakes harder than turning
+  return clamp(Math.sign(dx) * Math.min(run, Math.sqrt(2 * ACC_G * Math.abs(dx)) * 0.8) / run, -1, 1);
+}
+const BOSS_REST = { charger: 1.3, leaper: 1.0, gunner: 2.0, swooper: 1.6 };   // how long each rests (updateBoss)
+const ROOM_GIVEUP = 45;         // seconds in one room without getting where it wanted: try somewhere else
+class MapBot {
+  constructor(o) {
+    o = o || {};
+    this.budget = o.budget || Infinity;          // ms of planning per frame (call frame() once a frame)
+    this.plans = new Map(); this.job = null; this.t0 = 0;
+    this.stats = { plans: 0, moves: 0, missed: 0, gaveUp: 0, stomps: 0 };
+    this.status = '';
+    this.banRoom = new Set();
+    this.reset();
+  }
+  reset() { this.ex = null; this.where = null; this.whereA = null; this.ban = new Map(); this.skip = new Set(); this.roomT = 0; this.last = null; this.still = 0; this.bp = null; this.flip = 1; }
+  frame() { this.t0 = nowMs(); }
+  left() { return this.budget === Infinity ? Infinity : this.budget - (nowMs() - this.t0); }
+  key(g, area, room) { return area.id + ':' + room.id + ':' + ABIL.filter((a) => g.has(a)).join('') + ':' + (g.relic('swift') ? 's' : '') + (g.relic('spring') ? 'j' : ''); }
+  // the move graph for a room: from the cache, or worked out a little per frame
+  graph(g, area, room) {
+    const k = this.key(g, area, room);
+    const got = this.plans.get(k);
+    if (got) return got;
+    if (!room.R) return null;
+    if (!this.job || this.job.k !== k) { const ab = Object.assign({}, g.world.abil); this.job = { k, it: planIter(planTiles(room.R, ab), ab, g.mods()) }; }
+    while (this.left() > 0) {
+      const r = this.job.it.next();
+      if (r.done) {
+        this.plans.set(k, r.value); this.job = null; this.stats.plans++;
+        if (this.plans.size > 30) this.plans.delete(this.plans.keys().next().value);
+        return r.value;
+      }
+    }
+    return null;
+  }
+  // a choice card: an ability that opens a vault we know of, else the first; relics and shrine trades, yes
+  choose(g) {
+    const p = g.pending;
+    if (!p || !p.opts.length) return -1;
+    if (p.kind === 'ability') {
+      const gates = new Set();
+      for (const a of g.world.areas) for (const r of a.rooms) if (r.kind === 'vault' && !r.seen && r.gate) gates.add(r.gate);
+      const i = p.opts.findIndex((o) => gates.has(o.id));
+      return i >= 0 ? i : 0;
+    }
+    return 0;
+  }
+  input(g) {
+    const h = g.hero, inp = noInput();
+    if (this.where !== g.room || this.whereA !== g.area) {
+      this.where = g.room; this.whereA = g.area; this.ex = null; this.roomT = 0; this.ban = new Map(); this.skip = new Set(); this.bp = null;
+    }
+    // knocked back, sent back to safe ground, or respawned: whatever was playing no longer fits
+    const L = this.last;
+    if (L && (Math.abs(h.x - L.x) > 60 || Math.abs(h.y - L.y) > 60 || h.inv > L.inv + 0.01)) this.ex = null;
+    this.last = { x: h.x, y: h.y, inv: h.inv };
+    this.roomT += SDT;
+    if (g.deathT > 0) { this.status = 'Down'; return inp; }
+    const G = this.graph(g, g.area, g.room);
+    if (!G) { this.status = 'Thinking'; return inp; }
+    if (g.boss && g.boss.st !== 'dead') return this.fight(g, inp);
+    if (this.ex) { const r = this.play(g, G, inp); if (r) return r; }
+    if (!h.onGround) { this.status = this.status || 'Exploring'; return inp; }
+    // stuck in one room too long: give up on where it was going
+    if (this.roomT > ROOM_GIVEUP) { this.roomT = 0; this.stats.gaveUp++; if (this.target) this.banRoom.add(g.area.id + ':' + this.target.id); this.ban = new Map(); }
+    const seg = segAt(G.P, G.S, h);
+    if (seg < 0) return this.unstick(g, G, inp);
+    // what to do here, else where to go next
+    const want = this.wantHere(g, G);
+    if (want) {
+      const r = route(G, seg, h.x, want, this.ban);
+      if (!r) { this.skip.add(want.ent); return inp; }
+      if (r.e) return this.start(g, G, r.e, inp);
+      inp.x = steerTo(h, want.x, RUN * g.mods().run);
+      if (Math.abs(want.x - h.x) < 12 && want.use) {
+        // Use also takes any portal in reach: never press it beside one it does not mean to take
+        const other = g.ents.some((e) => e.k === 'portal' && e !== want.ent && Math.abs(e.x - h.x) < 30 && Math.abs(e.y - h.y) < 80);
+        if (other) this.skip.add(want.ent); else inp.interact = true;
+        inp.x = 0;
+      }
+      return inp;
+    }
+    const doors = this.doorsOut(g);
+    for (const i of doors) {
+      const r = route(G, seg, h.x, { door: i }, this.ban);
+      if (r && r.e) return this.start(g, G, r.e, inp);
+    }
+    // no way on from here: try somewhere else next time, and shake loose
+    if (this.target) { this.banRoom.add(g.area.id + ':' + this.target.id); this.stats.gaveUp++; }
+    return this.unstick(g, G, inp);
+  }
+  // pick-ups and shrines in this room, then (after a boss) the portal the Director picked
+  wantHere(g, G) {
+    const A = g.area, cost = g.shrineCost(), more = Object.keys(RELICS).some((k) => !g.relic(k));
+    let portal = null;
+    for (const e of g.ents) {
+      if (e.taken || e.dead || this.skip.has(e)) continue;
+      let use = false;
+      if (e.k === 'portal') { if (e.exit !== undefined && A.exits && (!portal || A.exits[e.exit].tag === 'pick')) portal = e; continue; }
+      if (e.k === 'shrine') { if (e.lit && (e.offered || g.shards < cost || !more)) continue; use = e.lit; }
+      else if (e.k !== 'relic' && e.k !== 'heart' && e.k !== 'core') continue;
+      const s = segNear(G, e.x, e.y);
+      if (s < 0) { this.skip.add(e); continue; }
+      this.status = e.k === 'shrine' ? (use ? 'Trading at the shrine' : 'Lighting the shrine') : 'Taking the ' + (e.k === 'core' ? 'ability core' : e.k);
+      return { seg: s, x: e.x, use, ent: e };
+    }
+    if (portal) {
+      const s = segNear(G, portal.x, portal.y);
+      if (s >= 0) { this.status = 'Through the portal to ' + portal.label; return { seg: s, x: portal.x, use: true, ent: portal }; }
+    }
+    return null;
+  }
+  // The doors of this room, best first, towards the target room: the nearest room not yet seen, else the boss.
+  doorsOut(g) {
+    const A = g.area, room = g.room, pass = (d) => !d.gate || g.has(d.gate);
+    const bfs = (from) => {
+      const dist = new Map([[from.id, 0]]), q = [from];
+      while (q.length) { const a = q.shift(); for (const d of a.doors) if (pass(d) && !dist.has(d.to)) { dist.set(d.to, dist.get(a.id) + 1); q.push(A.rooms[d.to]); } }
+      return dist;
+    };
+    const here = bfs(room);
+    const open = A.rooms.filter((r) => !r.seen && r.kind !== 'boss' && here.has(r.id) && !this.banRoom.has(A.id + ':' + r.id));
+    open.sort((a, b) => here.get(a.id) - here.get(b.id));
+    let target = open[0] || A.rooms[A.bossRoom];
+    if (target === room) { this.banRoom.clear(); target = open[0] || null; }
+    this.target = target;
+    if (!target) return [];
+    this.status = target.kind === 'boss' ? (A.bossDead ? 'Back to the portals' : 'To the boss') : target.kind === 'vault' ? 'To the vault' : 'Exploring';
+    const to = bfs(target);
+    return room.doors.map((d, i) => i).filter((i) => pass(room.doors[i]) && to.has(room.doors[i].to)).sort((i, j) => to.get(room.doors[i].to) - to.get(room.doors[j].to));
+  }
+  start(g, G, e, inp) {
+    this.ex = { e, phase: 'go', f: 0, t: 0, st: { d: e.s.d || 1, last: -99, n: 0 }, left: false, back: false };
+    this.stats.moves++;
+    return this.play(g, G, inp) || inp;
+  }
+  // Walk to the move's start (at its speed), then play its script. Returns null when the move is over.
+  play(g, G, inp) {
+    const x = this.ex, e = x.e, h = g.hero, run = RUN * g.mods().run;
+    const seg = h.onGround ? segAt(G.P, G.S, h) : -1;
+    if (x.phase === 'go') {
+      if (!h.onGround || seg !== e.from) { this.miss(e); return null; }     // slid off before it began
+      x.t += SDT;
+      if (x.t > 5) { this.miss(e); return null; }
+      const hop = this.foeAhead(g);
+      if (hop) { this.ex = { e: { s: { jump: 1, d: hop, hold: 60 }, from: seg, to: -1, door: -1, hop: 1 }, phase: 'play', f: 0, st: { d: hop, last: -99, n: 0 }, left: false }; return this.play(g, G, inp); }
+      const sx = e.c * TS + 15;
+      if (!e.vx) {
+        if (Math.abs(sx - h.x) < 4 && Math.abs(h.vx) < 40) x.phase = 'play';
+        else { inp.x = steerTo(h, sx, run); return inp; }
+      } else {
+        const d = Math.sign(e.vx), past = d * (h.x - sx);
+        if (past >= 0 && past < 12 && d * h.vx > 0.8 * run) x.phase = 'play';
+        else {
+          // back off along the segment for a run-up, then run through the start
+          const s0 = G.S.segs[e.from], lo = s0.c0 * TS + HW + 1, hi = (s0.c1 + 1) * TS - HW - 1, bx = clamp(sx - d * 110, lo, hi);
+          if (past >= 0) x.back = true;
+          if (x.back && d * (h.x - bx) > 3) { inp.x = -d; return inp; }
+          x.back = false; inp.x = d; return inp;
+        }
+      }
+    }
+    // playing: done once it lands somewhere else, or back where it began after leaving the ground. A walk keeps going
+    // (over whatever it lands on first) until it reaches the ledge it was meant for, as the solver played it.
+    if (x.f > 0) {
+      if (!h.onGround) x.left = true;
+      else if (e.s.walk ? seg === e.to : seg !== e.from || x.left) { if (!e.hop && seg !== e.to) this.miss(e); this.ex = null; return null; }
+      if (x.f >= (e.s.wallFlip || e.s.wallSame ? 150 : 100)) { if (!e.hop) this.miss(e); this.ex = null; return null; }
+    }
+    Object.assign(inp, scriptInput(e.s, x.f, h, x.st));
+    x.f++;
+    return inp;
+  }
+  miss(e) { this.stats.missed++; this.ban.set(e.id, (this.ban.get(e.id) || 0) + 1); this.ex = null; }
+  // a crawler or hopper just ahead on the same level: jump on it (or, for a spiker, over it)
+  foeAhead(g) {
+    const h = g.hero, dir = h.vx > 20 ? 1 : h.vx < -20 ? -1 : h.face;
+    for (const e of g.ents) {
+      if (e.dead || !(e.k === 'crawler' || e.k === 'hopper' || e.k === 'spiker')) continue;
+      const dx = (e.x - h.x) * dir;
+      if (dx > 0 && dx < 70 && Math.abs(e.gy - h.y) < 8) return dir;
+    }
+    return 0;
+  }
+  unstick(g, G, inp) {
+    const h = g.hero;
+    this.status = 'Looking for a way';
+    // standing off the graph (near a saw, on a moving platform): walk towards the nearest ground it knows, on this level
+    // or below (walking off a platform drops onto it). Pressing against a wall for a while turns into hopping.
+    const r0 = Math.round(h.y / TS) - 1, c0 = Math.floor(h.x / TS), segAtNow = h.onGround ? segAt(G.P, G.S, h) : -1;
+    if (h.onGround && segAtNow < 0 && this.still < 1.2) {
+      let best = 1e9, dir = 0;
+      for (const s of G.S.segs) {
+        if (s.r < r0 - 1) continue;
+        const dc = c0 < s.c0 ? s.c0 - c0 : c0 > s.c1 ? s.c1 - c0 : 0, cost = Math.abs(dc) + 0.3 * Math.abs(s.r - r0);
+        if (dc && cost < best) { best = cost; dir = Math.sign(dc); }
+      }
+      if (dir) { this.still += Math.abs(h.vx) < 20 ? SDT : 0; inp.x = dir; return inp; }
+    }
+    this.hopT = (this.hopT || 0) + SDT;
+    if (this.hopT > 0.6) { this.hopT = 0; this.flip = -this.flip; this.still = 0; }
+    inp.x = this.flip; inp.jump = h.onGround; inp.jumpH = true;
+    return inp;
+  }
+  // ------------------------------------------------ bosses
+  fight(g, inp) {
+    const b = g.boss, h = g.hero, A = b.arch;
+    const bvx = this.bp ? (b.x - this.bp[0]) / SDT : 0, bvy = this.bp ? (b.y - this.bp[1]) / SDT : 0;
+    this.bp = [b.x, b.y];
+    this.ex = null;
+    this.status = b.st === 'sleep' ? 'Waking ' + b.name : 'Fighting ' + b.name;
+    const top = b.y - b.h, dx = b.x - h.x, floor = h.onGround && h.y >= ARENA_Y - 1, onLedge = h.onGround && !floor;
+    const run = RUN * this.runK(g), reach = b.w / 2 + HW;
+    const steer = (tx, k) => clamp((tx - h.x) / k, -1, 1);
+    const jump = () => { inp.jump = true; inp.jumpH = true; return inp; };
+    const low = b.y >= ARENA_Y - 2 && bvy > -0.5;               // sitting on the floor, not rising off it
+    const flier = A === 'gunner' || A === 'swooper';
+    if (!h.onGround) {
+      // in the air: come down on it if it sits low and can be reached before landing; otherwise keep clear
+      // (still rising beside it counts, as long as the top of the jump clears it). A flier only while it will still be
+      // resting when we land: it rises straight up when it is done.
+      const disc = h.vy * h.vy + 2 * GRAV * (top - h.y), apex = h.vy < 0 ? h.y - h.vy * h.vy / (2 * GRAV) : h.y;
+      const t = disc >= 0 ? (-h.vy + Math.sqrt(disc)) / GRAV : 0;     // when it comes down past the boss's top
+      const k = b.spd * (b.phase === 2 ? 1.2 : 1);
+      const still = A === 'charger' || (b.st === 'rest' && b.t + t < BOSS_REST[A] - 0.08) || (A === 'leaper' && b.st === 'idle' && b.t + t < 0.6 / k - 0.05);
+      if (apex < top - 2 && disc >= 0 && low && still && b.st !== 'act' && Math.abs(dx) < reach + run * t) inp.x = steer(b.x, 12);
+      else if (A !== 'charger' && Math.abs(dx) < reach + 60) inp.x = dx > 0 ? -1 : 1;
+      else inp.x = steer(this.waitX(g), 40);
+      inp.jumpH = h.vy < 0;
+      return inp;
+    }
+    if (floor) {
+      // a shockwave coming along the floor
+      for (const w of g.waves) if ((h.x - w.x) * w.dir > -6 && Math.abs(h.x - w.x) < 64) return jump();
+      // the boss bearing down along the floor: jump straight up and let it pass under
+      if (Math.abs(bvx) > 150 && b.y > h.y - HH - 4 && top < h.y) {
+        const ahead = (h.x - b.x) * Math.sign(bvx);
+        if (ahead > 0 && ahead < reach + Math.abs(bvx) * 0.16) { inp.x = 0; return jump(); }
+      }
+      // shots and rocks: if staying on course gets hit, take whichever way along the floor stays clear longest
+      const want = Math.sign(this.waitX(g) - h.x), d = this.dodge(g, run, want);
+      if (d !== null) { inp.x = d; return inp; }
+    }
+    if (onLedge) { inp.down = inp.downP = true; return inp; }    // nothing up there is safer than the floor
+    if (A === 'leaper' && b.st === 'act') {
+      // stand off from where it will land, and jump as it lands: the waves pass under, and it is right below
+      const G2 = GRAV / 2, t = (-b.vy + Math.sqrt(Math.max(0, b.vy * b.vy + 4 * G2 * (ARENA_Y - b.y)))) / (2 * G2);
+      const land = clamp(b.x + b.vx * t, ARENA_L + b.w / 2, ARENA_R - b.w / 2), off = h.x - land;
+      if (t < 0.035 && Math.abs(off) < 150) { inp.x = steer(land, 14); return jump(); }
+      const side = Math.abs(off) < 2 ? (land < 480 ? 1 : -1) : Math.sign(off);
+      let stand = land + side * (reach + 32);
+      if (stand < ARENA_L + 40 || stand > ARENA_R - 40) stand = land - side * (reach + 32);
+      inp.x = steer(stand, 16);
+      return inp;
+    }
+    if (b.st === 'rest' && low) {
+      // it is resting: get to it and land on it
+      inp.x = steer(b.x, 10);
+      if (Math.abs(dx) < reach + 46) return jump();
+      return inp;
+    }
+    if (b.st === 'perch' || b.st === 'down') {
+      // coming down to rest: wait beside where it lands, not under it
+      inp.x = steer(b.x + (h.x < b.x ? -1 : 1) * (reach + 24), 14);
+      return inp;
+    }
+    // close beside it on the floor while it is not charging: hop on top
+    if (low && Math.abs(dx) < reach + 30 && Math.abs(bvx) < 60 && b.st !== 'intro') return jump();
+    // keep out from under falling rocks
+    let tx = this.waitX(g);
+    for (const r of g.rocks) if (Math.abs(r.x - h.x) < 34) tx = r.x + (h.x < r.x ? -60 : 60);
+    inp.x = steer(clamp(tx, ARENA_L + 30, ARENA_R - 30), 30);
+    return inp;
+  }
+  runK(g) { return g.mods().run; }
+  // Plays every shot and rock forward a second against the hero standing still, running left and running right.
+  // Returns null when the way it means to go (want) is clear, else the direction that is hit last (or never).
+  dodge(g, run, want) {
+    if (!g.shots.length && !g.rocks.length) return null;
+    const h = g.hero;
+    const firstHit = (d) => {
+      for (let t = 0; t <= 1.0; t += 1 / 30) {
+        const hx = clamp(h.x + d * run * t, ARENA_L + HW, ARENA_R - HW);
+        for (const s of g.shots) {
+          if (t > s.life) continue;
+          const sx = s.x + s.vx * t, sy = s.y + s.vy * t + 0.5 * (s.g || 0) * t * t;
+          if (sy >= ARENA_Y) continue;
+          if (Math.abs(sx - hx) < HW + s.r + 3 && sy > h.y - HH - s.r - 3) return t;
+        }
+        for (const r of g.rocks) {
+          const tt = t - r.warn;
+          if (tt < 0) continue;
+          const ry = r.y + (r.vy || 0) * tt + 0.5 * GRAV * 0.6 * tt * tt;
+          if (ry < ARENA_Y - 10 && Math.abs(r.x - hx) < HW + 16 && ry > h.y - HH - 14) return t;
+        }
+      }
+      return Infinity;
+    };
+    const mine = firstHit(want);
+    if (mine === Infinity) return null;
+    let best = want, bt = mine;
+    for (const d of [0, -1, 1]) { if (d === want) continue; const t = firstHit(d); if (t > bt + 0.02) { bt = t; best = d; } }
+    return best;
+  }
+  // where to wait between attacks
+  waitX(g) {
+    const b = g.boss, h = g.hero;
+    if (b.st === 'sleep') return b.x + (h.x < b.x ? -420 : 420);   // close enough to wake it
+    if (b.st === 'act' && b.arch === 'charger') return h.x;         // mid-charge: hold still and jump it
+    if (b.arch === 'charger') return b.x < 480 ? 785 : 175;      // by the far wall: its charge passes under you and stops beside you
+    if (b.arch === 'gunner') {
+      // just outside the fan of shots (it reaches about 330 px either side), on whichever side there is room
+      const side = h.x < b.x ? -1 : 1, x = b.x + side * 360;
+      return x > ARENA_L + 40 && x < ARENA_R - 40 ? x : b.x - side * 360;
+    }
+    if (b.arch === 'swooper') return 480;
+    return clamp(h.x, 220, 740);
+  }
+}
+
 const api = { TS, COLS, ROWS, AIR, SOLID, ONEWAY, SPIKE, CRACK, SPRING, GATE, HW, HH, RUN, SDT, UPDRAFT, FLOOR, ABIL, ABIL_INFO, RELICS, THEMES, THEME, BOSS_HINT,
-  newHero, stepHero, tileAt, isSolid, makeArea, layoutRoom, solveIter, buildIter, BuildJob, MapGame, themed, themeBlurb, hash, segmentsOf, scriptsFor };
+  newHero, stepHero, tileAt, isSolid, makeArea, layoutRoom, solveIter, buildIter, BuildJob, MapGame, MapBot, planIter, route, themed, themeBlurb, hash, segmentsOf, scriptsFor };
 if (isNode) module.exports = api;
 else root.FlowMap = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -8152,13 +8613,13 @@ function onEvents() {
 // ------------------------------------------------------------------ feedback (the player's explicit signal)
 function vote(sign) {
   if (state !== 'play') return;
-  if (mode === 'map') { if (MapUI()) MapUI().vote(sign); return; }
+  if (mode === 'map') { if (MapUI() && MapUI().vote(sign) && watch) countWatchVote(); return; }
   const c = game.vote(sign);
   if (!c) return;
   signal('vote', { id: c.id, sign });
   const hv = upHist(c.id); hv.vote = sign;
   const sv = director.find(c.id); if (sv) hv.y = sv.y;
-  if (watch) { watchVotes++; $('watchVotes').textContent = watchVotes + (watchVotes === 1 ? ' vote so far' : ' votes so far'); }
+  if (watch) countWatchVote();
   if (sign < 0) maybeInvent('dislike');
   const said = talk('vote', { sign, name: c.mech ? c.mech.name : '' });
   if (sign > 0) { Snd.like(); if (!said) toast = { text: 'More like this. Noted.', t: 0, life: 1.8 }; flash = 0.18; flashCol = hsl(190 + 120 * vg[8], 80, 70); }
@@ -9165,7 +9626,8 @@ function showTitle() {
     <h2>Flowstate</h2>
     <p class="lede">A game that writes itself around what you enjoy: an endless runner, and a map you explore. The same Director learns from both.</p>
     <div class="modes">
-      <button class="mode watchc" data-act="watch"><b>Watch the bot play</b><span>Sit back: the bot runs, you judge what you see with <kbd>L</kbd> and <kbd>N</kbd>. The quickest way to teach the Director what you like.</span></button>
+      <div class="mode watchc"><b>Watch the bot play</b><span>Sit back: the bot plays, you judge what you see with <kbd>L</kbd> and <kbd>N</kbd>. The quickest way to teach the Director what you like.</span>
+        <span class="wpick"><button class="btn${mode === 'run' ? ' primary' : ''}" data-act="watch">Watch it run</button><button class="btn${mode === 'map' ? ' primary' : ''}" data-act="watch-map">Watch it explore</button></span></div>
       <button class="mode${mode === 'run' ? ' last' : ''}" data-act="start" id="goBtn"><b>Run</b><span>The endless runner. One button, a level written as you go.</span></button>
       <button class="mode${mode === 'map' ? ' last' : ''}" data-act="explore"><b>Explore</b><span>A map of rooms, areas and bosses drawn as you reach them. Pick up abilities, choose where to go next.</span></button>
     </div>
@@ -9304,10 +9766,11 @@ ov.addEventListener('click', (e) => {
   if (!b) return;
   const a = b.dataset.act;
   if (a === 'start' || a === 'again') { setMode('run'); startRun(); }
-  else if (a === 'explore') { if (MapUI()) { setMode('map'); MapUI().start(); } }
-  else if (a === 'quit') { if (mode === 'map' && MapUI()) MapUI().stop(); state = 'title'; Snd.music(false); hush(); showTitle(); }
+  else if (a === 'explore') { if (MapUI()) { endWatch(); setMode('map'); MapUI().start(); } }
+  else if (a === 'quit') { if (mode === 'map' && MapUI()) MapUI().stop(); endWatch(); state = 'title'; Snd.music(false); hush(); showTitle(); }
   else if (a === 'fresh') { resetProfile(); startRun(); }
   else if (a === 'watch') startWatch();
+  else if (a === 'watch-map') startWatch('map');
   else if (a === 'resume') resume();
   else if (a === 'coll') openCollection();
   else if (a === 'coll-back') closeCollection();
@@ -9643,7 +10106,7 @@ function leaveMp() {
 }
 
 function resetProfile() {
-  if (watch) { watch = false; setWatchUi(false); }
+  endWatch();
   if (MapUI()) MapUI().forget();
   try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ }
   director = new F.Director(); profileDirector = director; best = 0; hist.length = 0; lastNote = 'warming up';
@@ -9665,8 +10128,27 @@ function setWatchSpeed(n) {
   watchSpeed = n;
   document.querySelectorAll('#watchBar .speed button').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.speed === n)));
 }
-function startWatch() {
+// Watch mode ends (back to the title, or into play): the runner's or Explore's bot hands back
+function endWatch() {
+  if (!watch) return;
+  watch = false; setWatchUi(false);
+  if (mode === 'map' && MapUI()) MapUI().endBot();
+  else { game.watch = false; game.pilot = null; game.stepDt = 0; game.reset(); }
+}
+function countWatchVote() { watchVotes++; $('watchVotes').textContent = watchVotes + (watchVotes === 1 ? ' vote so far' : ' votes so far'); }
+// which: 'map' to watch the bot explore (a world of its own, never your save), else the runner
+function startWatch(which) {
   Snd.init();
+  if (which === 'map' && MapUI()) {
+    if (watch) endWatch();
+    setMode('map');
+    watch = true; setWatchUi(true); setWatchSpeed(1);
+    line = null; collOpen = false;
+    MapUI().start({ bot: true });
+    talk('watch', {});
+    return;
+  }
+  if (watch && mode === 'map') endWatch();
   setMode('run');
   watch = true; setWatchUi(true); setWatchSpeed(1);
   game.reset(); pilot.reset();
@@ -9681,15 +10163,14 @@ function startWatch() {
   maybeInvent('start');
 }
 function exitWatch() {
-  watch = false; setWatchUi(false);
-  game.watch = false; game.pilot = null; game.stepDt = 0;
-  game.reset(); saveProfile(true);
-  state = 'title'; Snd.music(false); showTitle();
+  if (mode === 'map' && MapUI()) MapUI().stop();
+  endWatch(); saveProfile(true);
+  state = 'title'; Snd.music(false); hush(); showTitle();
 }
 function startRun() {
   Snd.init();
+  endWatch();
   setMode('run');
-  if (watch) { watch = false; setWatchUi(false); game.watch = false; game.pilot = null; game.stepDt = 0; game.reset(); }
   if (state === 'over' && deathId !== null) {
     const latency = (performance.now() - overAt) / 1000;
     director.nudge(deathId, clamp((3 - latency) / 3, -1, 1) * 0.08);
@@ -10086,7 +10567,7 @@ window.FlowHost = {
   get state() { return state; }, set state(v) { state = v; },
   get mode() { return mode; }, setMode,
   talk, drawLine, hush, pause, resume, vote, signal, onSignal(f) { signals.push(f); },
-  get watch() { return watch; }, get duet() { return !!mp; },
+  get watch() { return watch; }, get watchSpeed() { return watchSpeed; }, get duet() { return !!mp; }, exitWatch,
   setNote(n) { lastNote = n || 'warming up'; },
   get line() { return line; }
 };
@@ -10212,14 +10693,55 @@ const press = { jump: false, dash: false, down: false, use: false };
 const touch = { on: false, ptrs: new Map(), x: 0, jump: false, down: false, jumpP: false, dashP: false, downP: false, useP: false };
 Pad.onConnect = (g) => { toast = { text: 'Controller connected. A jumps, B dashes, Y uses, bumpers vote.', t: 0, life: 3.2 }; if (mg) Haptics.buzz('pickup', 0.6); };
 
+// mg is the game on screen: the player's own (mine), or in Watch mode the bot's, a world of its own that is never saved
+let mine = null, bot = null, botAcc = 0, pendT = 0;
 function readSave() { try { return JSON.parse(load(STORE) || 'null'); } catch (e) { return null; } }
-function save() { if (mg) store(STORE, JSON.stringify(mg.toJSON())); host.saveProfile(true); }
+function save() { if (mine && !bot) store(STORE, JSON.stringify(mine.toJSON())); host.saveProfile(true); }
 function ensure() {
-  if (mg) return mg;
-  const s = readSave();
-  hadSave = !!s;
-  mg = new FM.MapGame(host.director, s, Math.floor(Math.random() * 1e9));
+  if (bot) return mg;
+  if (!mine) {
+    const s = readSave();
+    hadSave = !!s;
+    mine = new FM.MapGame(host.director, s, Math.floor(Math.random() * 1e9));
+  }
+  mg = mine;
   return mg;
+}
+// The bot's world. Its rooms are Director samples like any other (your votes on them teach it), numbered below
+// every sample the Director already has, so they never land on a room of yours.
+function botWorld() {
+  const g = new FM.MapGame(host.director, null, Math.floor(Math.random() * 1e9));
+  let lo = 0;
+  for (const s of host.director.samples || []) if (s.id < lo) lo = s.id;
+  g.world.serial = -lo + 100000;
+  g.room.sid = -(++g.world.serial);
+  g.watch = true;
+  return g;
+}
+function endBot() {
+  if (!bot) return;
+  bot = null; mg = mine; botAcc = 0; pendT = 0;
+  resetInput(); mapOpen = false;
+}
+// Watch mode: the bot decides once per fixed step, at the speed chosen in the watch bar
+function botFrame(dt) {
+  const g = mg;
+  bot.frame();
+  if (g.pending) {
+    // leave the choice card up long enough to read, then the bot picks (or the viewer can click one first)
+    pendT += dt * (host.watchSpeed || 1);
+    if (pendT > 1.4) { pendT = 0; choose(bot.choose(g)); }
+    return;
+  }
+  pendT = 0;
+  botAcc = Math.min(0.25, botAcc + dt * (host.watchSpeed || 1));
+  for (let n = 0; botAcc >= FM.SDT && n < 12; n++) {
+    botAcc -= FM.SDT;
+    g.stepOnce(bot.input(g));
+    if (g.hearts > 0 && g.hearts < g.maxHearts) g.hearts = g.maxHearts;     // as in the runner's watch mode, it never runs out
+    if (g.pending) { botAcc = 0; break; }
+  }
+  g.alpha = botAcc / FM.SDT;
 }
 
 // ------------------------------------------------------------------ particles
@@ -10384,6 +10906,7 @@ function key(e, down) {
   }
   if (k === 'Tab') { e.preventDefault(); if (down && !e.repeat) { mapOpen = !mapOpen; Snd.tick(mapOpen); } return true; }
   if (mapOpen && down && k === 'Escape') { mapOpen = false; return true; }
+  if (bot) return false;          // the bot is playing: the keys are only for voting, pausing and the map
   const kind = LEFT.has(k) ? 'left' : RIGHT.has(k) ? 'right' : JUMP.has(k) ? 'jump' : DOWN.has(k) ? 'down' : DASH.has(k) ? 'dash' : USE.has(k) ? 'use' : '';
   if (!kind) return false;
   e.preventDefault();
@@ -10448,7 +10971,7 @@ function onPtr(e) {
     const b = hitButton(toGame(e));
     if (!b) return;
     if (b.id === 'map') { mapOpen = !mapOpen; return; }
-    if (!touch.on && b.id !== 'map') return;        // mouse clicks only open the map
+    if (!touch.on || bot) return;        // mouse clicks only open the map; while the bot plays, so does a touch
     touch.ptrs.set(e.pointerId, b.id);
     if (b.id === 'jump') touch.jumpP = true; else if (b.id === 'dash') touch.dashP = true; else if (b.id === 'down') touch.downP = true; else if (b.id === 'use') touch.useP = true;
     try { cv.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -10484,7 +11007,7 @@ function frame(dt, now) {
   const pad = Pad.poll();
   if (pad) {
     if (pad.startP) { if (st === 'play') host.pause(); else if (st === 'paused') host.resume(); }
-    if (st === 'play' && g.pending) {
+    if (st === 'play' && g.pending && !bot) {
       if (pad.leftP || pad.upP) moveSel(-1);
       if (pad.rightP || pad.downP) moveSel(1);
       if (pad.jumpP) { const f = document.activeElement; choose(f && f.dataset && f.dataset.act === 'mchoose' ? +f.dataset.i : choiceSel); }
@@ -10495,9 +11018,9 @@ function frame(dt, now) {
       if (pad.dislikeP) vote(-1);
     }
   }
-  if (st === 'play' && !mapOpen && !g.pending) {
-    g.update(dt, readInput(pad));
-  } else readInput(null);
+  if (st === 'play' && !mapOpen && bot) { readInput(null); botFrame(dt); }
+  else if (st === 'play' && !mapOpen && !g.pending) g.update(dt, readInput(pad));
+  else readInput(null);
   if (st === 'play' && g.pending && host.ov.hidden) showChoice();
   g.tickJobs(host.liteNow() ? 2 : 4);
   onEvents();
@@ -10588,7 +11111,7 @@ function render(dt, now) {
     ctx.fillText('Back to the shrine', W / 2, H / 2); ctx.globalAlpha = 1;
   }
   drawHud(dt, now, hue, acc, lite);
-  if (touch.on || host.coarse) drawTouch(now);
+  if ((touch.on || host.coarse) && !bot) drawTouch(now);
   if (mapOpen) drawMap(now, true);
   host.drawLine(dt, acc);
 }
@@ -10782,6 +11305,15 @@ function drawHud(dt, now, hue, acc, lite) {
     for (const k of g.world.relics) { const r = FM.RELICS[k]; ctx.fillStyle = hsl(r.hue, 85, 66); ctx.beginPath(); ctx.moveTo(rx + 5, yS + 38); ctx.lineTo(rx + 10, yS + 44); ctx.lineTo(rx + 5, yS + 50); ctx.lineTo(rx, yS + 44); ctx.fill(); rx += 14; }
   }
   drawMap(now, false);
+  // Watch mode: who is playing, and what it is up to
+  if (bot) {
+    ctx.font = '500 11px "DM Mono", ui-monospace, monospace'; ctx.textAlign = 'left';
+    const sp = host.watchSpeed || 1, text = 'BOT · ' + (bot.status || 'thinking').toUpperCase() + (sp > 1 ? '  ' + sp + 'x' : '');
+    const w = ctx.measureText(text).width + 34, x = W - 18 - w, y = H - 42;
+    ctx.fillStyle = 'rgba(8,10,20,0.66)'; rrect(x, y, w, 26, 8); ctx.fill();
+    ctx.fillStyle = acc; ctx.beginPath(); ctx.arc(x + 14, y + 13, 4 + (host.reduced ? 0 : 1.5 * Math.sin(now / 260)), 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(236,233,226,0.9)'; ctx.fillText(text, x + 26, y + 17);
+  }
   // boss bar
   const b = g.boss;
   if (b && b.st !== 'sleep' && b.st !== 'dead') {
@@ -10892,9 +11424,9 @@ function drawTouch(now) {
 
 // ------------------------------------------------------------------ votes, start, stop
 function vote(sign) {
-  if (!mg || host.state !== 'play') return;
+  if (!mg || host.state !== 'play') return false;
   const r = mg.vote(sign);
-  if (!r) return;
+  if (!r) return false;
   host.signal('vote', { id: r.id, sign });
   const hv = host.upHist(r.id); hv.vote = sign;
   const s = host.director.find(r.id); if (s) hv.y = s.y;
@@ -10905,32 +11437,43 @@ function vote(sign) {
   const b = $(sign > 0 ? 'btnLike' : 'btnDislike');
   if (b) { b.classList.add('hit'); setTimeout(() => b.classList.remove('hit'), 260); }
   host.saveProfile(false);
+  return true;
 }
-function start() {
+// o.bot: Watch mode, the bot explores a new world of its own (your Explore save is left as it is)
+function start(o) {
   Snd.init();
-  const fresh = !mg && !readSave();
+  if (o && o.bot) {
+    if (!bot) save();
+    bot = new FM.MapBot({ budget: host.liteNow() ? 3 : 5 });
+    mg = botWorld(); botAcc = 0; pendT = 0;
+  } else endBot();
+  const fresh = !bot && !mine && !readSave();
   ensure();
   host.setMode('map');
   host.state = 'play'; host.ov.hidden = true; Snd.music(true);
-  resetInput(); mapOpen = false; deathK = 0; fade = 1;
+  resetInput(); mapOpen = false; deathK = 0; fade = 1; lastRoom = null;
+  parts.length = 0; pops.length = 0; toast = null; label = null;
   cv.focus({ preventScroll: true });
-  banner = { text: mg.area.name, sub: fresh ? 'Arrows or A/D to move, Space to jump, E to use. Every room is drawn as you reach it.' : depthWord(mg.area.depth), t: 0, life: 3.6, hue: mg.area.hue };
-  talk('map_start', { first: fresh });
+  if (bot) banner = { text: mg.area.name, sub: 'The bot explores a world of its own. Press L or N to judge each room; your own save is untouched.', t: 0, life: 4.2, hue: mg.area.hue };
+  else {
+    banner = { text: mg.area.name, sub: fresh ? 'Arrows or A/D to move, Space to jump, E to use. Every room is drawn as you reach it.' : depthWord(mg.area.depth), t: 0, life: 3.6, hue: mg.area.hue };
+    talk('map_start', { first: fresh });
+  }
   if (mg.pending) showChoice();
 }
 function stop() { save(); resetInput(); mapOpen = false; Snd.music(false); }
-function forget() { if (mg) mg.director = host.director; }
+function forget() { if (mine) mine.director = host.director; if (mg) mg.director = host.director; }
 function act(a, b) {
   if (a === 'mchoose') choose(+b.dataset.i);
   else if (a === 'map-new') {
     if (Date.now() - newArm > 4000) { newArm = Date.now(); b.textContent = 'Click again: lose this world?'; return; }
     newArm = 0;
     try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ }
-    mg = null; start();
+    mine = null; mg = null; start();
   } else if (a === 'haptic-test') Haptics.buzz('bosshit');
 }
 function titleExtra() {
-  const s = mg ? mg.toJSON() : readSave();
+  const s = mine ? mine.toJSON() : readSave();
   if (!s || !s.world) return '';
   const areas = s.world.areas.length, ab = Object.keys(s.world.abil || {}).length;
   return `<p class="fine">Explore save: ${areas} area${areas === 1 ? '' : 's'}, ${ab} abilit${ab === 1 ? 'y' : 'ies'}, ${s.shards} shards. <button class="btn small" data-act="map-new">New world</button></p>`;
@@ -10963,7 +11506,7 @@ function titleExtra() {
   upd();
 })();
 
-window.FlowMapUI = { frame, key, vote, start, stop, forget, act, titleExtra, get game() { return mg; }, Haptics, Pad };
+window.FlowMapUI = { frame, key, vote, start, stop, endBot, forget, act, titleExtra, get game() { return mg; }, get bot() { return bot; }, Haptics, Pad };
 if (host.state === 'title') host.showTitle();
 })();
 </script>
@@ -10979,8 +11522,9 @@ if (host.state === 'title') host.showTitle();
 //   blink  how far your blink rate drops below usual (blinks are held back during focused play)
 //   smile  how much of the time you smile
 //   lean   how much closer to the screen than usual (your face looks bigger)
-// It also reads one deliberate gesture: turning your head far to one side and holding it is a vote (senseui.js maps
-// your right to "more like this" and your left to "not feeling it").
+// It also reads one deliberate gesture, in two forms: turning your head far to one side, or tilting it towards a
+// shoulder, and holding it, is a vote (senseui.js maps your right to "more like this" and your left to "not feeling
+// it"). A tilt keeps your eyes on the game.
 // DOM-free, so it is tested in Node.
 (function (root) {
 'use strict';
@@ -10998,6 +11542,9 @@ const BASE_TAU = 300;                        // seconds: how slowly the baseline
 // The head-turn vote: further from your usual pose than looking away (about 37 degrees), held, then back to the screen
 // before the next one. A face turned that far is sometimes lost by the model; a short loss mid-turn still counts.
 const TURN_FAR = 0.65, TURN_HOLD = 0.7, TURN_COOL = 2, TURN_LOST = 0.8;
+// The head-tilt vote: the line between your eyes leaning more than this (about 17 degrees) from how you usually hold
+// your head, held as long as a turn. Upright again (under half of it) before the next one.
+const TILT_FAR = 0.3;
 const SIDE_MIN = 0.05;                       // nose this far off the eyes' midpoint (in eye widths) gives a direction
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sig = (z) => 1 / (1 + Math.exp(-z));
@@ -11033,7 +11580,10 @@ function frameFrom(res, w, h, t) {
   // (that is the player's left, with a camera that is not mirrored), -1 towards its left, 0 near the middle
   const off = size > 1e-4 ? (nose.x - (eL.x + eR.x) / 2) / size : 0;
   const side = off > SIDE_MIN ? 1 : off < -SIDE_MIN ? -1 : 0;
-  return { t, face: true, yaw, pitch, side, blink, smile, size, x: nose.x, y: nose.y };
+  // the tilt: how far the line between the eyes leans. Positive when the eye on the image's right sits lower, that
+  // is the head tipping towards the image's right (the player's left, with a camera that is not mirrored), as side
+  const roll = size > 1e-4 ? Math.atan2(eR.y - eL.y, eR.x - eL.x) : 0;
+  return { t, face: true, yaw, pitch, roll, side, blink, smile, size, x: nose.x, y: nose.y };
 }
 
 // ------------------------------------------------------------------ the tracker: frames in, cues out
@@ -11048,7 +11598,7 @@ class Tracker {
     this.base = { lookSec: 60, blinks: 15, sizeW: 0, sizeSum: 0, moveW: 0, moveSum: 0 };
     this.eyesShut = false;
     this.prev = null;                // the last frame with a face, for head movement
-    this.pose = { yaw: 0, pitch: 0 }; // how you usually face the camera: a webcam above a big screen sees you tilted
+    this.pose = { yaw: 0, pitch: 0, roll: 0 }; // how you usually face the camera: a webcam above a big screen sees you tilted
     this.seen = false;               // a face has been found at least once
     this.away = 0;                   // seconds in a row without a face turned to the screen
     this.smileFor = 0;               // seconds in a row smiling
@@ -11064,12 +11614,14 @@ class Tracker {
     const out = { blink: false, smileStart: false, awayStart: false, back: false, turn: 0 };
     const dt = this.t === null ? 0 : clamp(f.t - this.t, 0, DT_MAX);
     this.t = f.t;
-    let look = false;
+    let look = false, dr = 0;
     if (f.face) {
       const dy = f.yaw - this.pose.yaw, dp = f.pitch - this.pose.pitch;
+      dr = (f.roll || 0) - this.pose.roll;
       look = Math.abs(dy) < YAW_MAX && Math.abs(dp) < PITCH_MAX;
-      // your usual pose drifts in slowly, only from frames near it, so glances away never move it
+      // your usual pose drifts in slowly, only from frames near it, so glances away and tilts to vote never move it
       if (Math.abs(dy) < 0.6 && Math.abs(dp) < 0.6) { const k = Math.min(1, dt / 30); this.pose.yaw += dy * k; this.pose.pitch += dp * k; }
+      if (Math.abs(dr) < TILT_FAR / 2) this.pose.roll += dr * Math.min(1, dt / 30);
     }
     const smile = !!f.face && f.smile > SMILE_ON;
     if (f.face) this.seen = true;
@@ -11100,12 +11652,13 @@ class Tracker {
     if (f.face) {
       g.lost = 0;
       if (f.side && Math.abs(f.yaw - this.pose.yaw) > TURN_FAR && Math.abs(f.pitch - this.pose.pitch) < PITCH_MAX) far = f.side;
+      else if (Math.abs(dr) > TILT_FAR && Math.abs(f.yaw - this.pose.yaw) < TURN_FAR) far = dr > 0 ? 1 : -1;
     } else if (g.dir && g.lost < TURN_LOST) { g.lost += dt; far = g.dir; }
     if (!far) { g.dir = 0; g.held = 0; }
     else if (far === g.dir) g.held += dt;
     else { g.dir = far; g.held = 0; }
     if (g.dir && g.armed && g.cool === 0 && g.held >= TURN_HOLD) { out.turn = g.dir; g.armed = false; g.cool = TURN_COOL; }
-    if (look) g.armed = true;        // back facing the screen: ready for the next one
+    if (look && Math.abs(dr) < TILT_FAR / 2) g.armed = true;        // back facing the screen, upright: ready for the next one
     this.turning = g.dir && g.armed && g.cool === 0 ? { dir: g.dir, k: Math.min(1, g.held / TURN_HOLD) } : null;
 
     if (playing && dt > 0) {
@@ -11239,7 +11792,7 @@ function label(tr, ln, opt) {
   return { text: 'Watching', k };
 }
 
-const api = { Tracker, Learner, frameFrom, readSettings, label, turnVote, FEAT, PRIOR_W, DEFAULTS, YAW_MAX, WINDOW, TURN_FAR, TURN_HOLD };
+const api = { Tracker, Learner, frameFrom, readSettings, label, turnVote, FEAT, PRIOR_W, DEFAULTS, YAW_MAX, WINDOW, TURN_FAR, TURN_HOLD, TILT_FAR };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else root.FlowSense = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -11311,8 +11864,8 @@ wrap.innerHTML = '<button class="btn small" id="btnCam" type="button" aria-expan
   '<label class="tgl"><input type="checkbox" data-k="preview"> Show my camera</label>' +
   '<label class="tgl"><input type="checkbox" data-k="voice"> The Director comments on it</label>' +
   '<label class="tgl"><input type="checkbox" data-k="pause"> Pause when I look away</label>' +
-  '<label class="tgl" title="Turn your head well to the side and hold it for under a second, then look back. Same as pressing L or N."><input type="checkbox" data-k="gesture"> Vote by turning my head: right likes it, left doesn\'t</label>' +
-  '<label class="tgl" title="Tick this if turning right counts as a dislike: your camera sends a mirrored picture."><input type="checkbox" data-k="mirrored"> My camera is mirrored (swap left and right)</label>' +
+  '<label class="tgl" title="Turn your head well to the side, or tilt it towards a shoulder, and hold it for under a second, then come back. Same as pressing L or N."><input type="checkbox" data-k="gesture"> Vote by turning or tilting my head: right likes it, left doesn\'t</label>' +
+  '<label class="tgl" title="Tick this if turning or tilting right counts as a dislike: your camera sends a mirrored picture."><input type="checkbox" data-k="mirrored"> My camera is mirrored (swap left and right)</label>' +
   '<p class="fine" id="camLearn"></p>' +
   '<p class="fine">The face model runs in this browser. Video never leaves this device, and the few numbers it keeps per room are forgotten when you close the page.</p>' +
   '<p class="fine">Face tracking: MediaPipe Face Landmarker by Google, used unmodified under the Apache License 2.0. <button class="btn small" id="camLic" type="button" aria-expanded="false" aria-controls="camLicText">Licence</button></p>' +
@@ -11346,7 +11899,7 @@ function updPanel() {
   $('camLearn').textContent = !stream ? 'Off. Turn it on to let the Director read how you play: where you look, smiles, blinks, how still and how close you sit.'
     : learner.votes ? 'Learned from ' + learner.votes + ' of your votes this session. It leans most on ' + CUE_NAME[top.cue] + '. ' + nudged + (nudged === 1 ? ' room or chunk' : ' rooms and chunks') + ' nudged so far.'
     : 'Using its first guesses. Each vote you cast (L or N) teaches it what your face means. ' + nudged + ' nudged so far.';
-  if (stream && set.gesture) $('camLearn').textContent += ' Head-turn votes: ' + turnVotes + '.';
+  if (stream && set.gesture) $('camLearn').textContent += ' Head votes (turn or tilt): ' + turnVotes + '.';
 }
 function setOpen(open) {
   panel.hidden = !open;
