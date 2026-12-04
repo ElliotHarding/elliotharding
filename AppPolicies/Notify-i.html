@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Notify-i privacy note</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font: 16px/1.6 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    max-width: 44rem;
+    margin: 0 auto;
+    padding: 2.5rem 1.25rem 4rem;
+  }
+  h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
+  .updated { opacity: .7; font-size: .9rem; margin-top: 0; }
+  strong { font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Notify-i privacy note</h1>
+<p class="updated">Last updated: 4 December 2026</p>
+
+<p>Notify-i shows when your notifications arrive and lets you choose when they reach you. It works entirely on your phone. It has no accounts, servers, analytics or ads.</p>
+
+<h2>It cannot go online</h2>
+<p>Notify-i does not have Android's internet permission, so it has no way to send anything off your phone. You can confirm this with any APK inspection tool.</p>
+
+<h2>Why it needs notification access</h2>
+<p>To see notifications as they arrive, and to hold or dismiss them by your rules, Notify-i needs Android's notification access. Android then passes it every notification in full, including titles and message text.</p>
+<p>Notify-i uses only what it needs to apply your rules and draw your schedule. It <strong>never stores notification titles or text</strong>.</p>
+
+<h2>What it stores</h2>
+<p>For each notification:</p>
+<ul>
+  <li>which app sent it</li>
+  <li>when it arrived</li>
+  <li>its category, such as message, email or reminder</li>
+  <li>what Notify-i did with it: allowed, held until a set time, or dismissed</li>
+</ul>
+<p>While a notification is held, Notify-i also keeps Android's identifier for that notification, so it can recognise it when it returns. It deletes the identifier once the notification is delivered.</p>
+<p>Notify-i also stores the settings you choose: each app's rule, your delivery times and quiet hours. To show the list of apps, it reads the names and icons of your installed apps, but doesn't send them anywhere.</p>
+
+<h2>How long it keeps it</h2>
+<ul>
+  <li>History older than 60 days is deleted automatically.</li>
+  <li>You can clear all history at any time in Settings.</li>
+  <li>Uninstalling Notify-i deletes everything it stored.</li>
+</ul>
+<p>Notify-i turns off Android's app backup, so its data isn't included in Google's cloud backups of your phone.</p>
+
+<h2>What it does to your notifications</h2>
+<p>Notify-i only acts on a notification when you have set a rule for that app. It never holds or dismisses calls, alarms, navigation, media controls, or ongoing notifications. If anything goes wrong, it lets the notification through.</p>
+
+<h2>Turning it off</h2>
+<p>You can withdraw access at any time in Android's settings under <strong>Notification access</strong>. Notify-i then stops seeing new notifications.</p>
+</body>
+</html>
