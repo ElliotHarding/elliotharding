@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flowstate: privacy notice</title>
+<style>
+:root { color-scheme: light dark; --text: #1d2030; --muted: #5b6075; --bg: #fbfbfd; --box: #eef0f7; --line: #d9dceb; --accent: #4b55d6; }
+@media (prefers-color-scheme: dark) { :root { --text: #e6e8f2; --muted: #9aa0b8; --bg: #0b0d18; --box: #151829; --line: #262a40; --accent: #8a93ff; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; }
+h1 { font-size: 1.8rem; line-height: 1.2; margin: 0 0 4px; }
+h2 { font-size: 1.2rem; margin: 2em 0 0.4em; }
+p, li { margin: 0.5em 0; }
+.muted { color: var(--muted); font-size: 0.92rem; }
+.box { background: var(--box); border: 1px solid var(--line); border-radius: 10px; padding: 4px 18px; margin: 20px 0; }
+a { color: var(--accent); }
+code { font-size: 0.9em; }
+mark { background: #ffe58a; color: #1d2030; padding: 0 3px; border-radius: 3px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Privacy notice</h1>
+<p class="muted">Flowstate, the game at elliotharding.com. Last updated 12 December 2026.</p>
+
+<div class="box">
+<p><strong>In short:</strong></p>
+<ul>
+<li>There are no accounts, no cookies, no analytics and no ads.</li>
+<li>The camera is off unless you turn it on. When it is on, everything it reads is worked out inside your browser. Video, pictures, face data and your heart rate are never sent to us or anyone else, and are never saved.</li>
+<li>The heart rate is a rough estimate for the game. It is not a medical reading.</li>
+<li>Your progress and settings are saved in your own browser, and you can delete them at any time.</li>
+</ul>
+</div>
+
+<h2 id="who">Who runs this site</h2>
+<p>This site is run by Elliot.</p>
+
+<h2 id="camera">The camera (optional)</h2>
+<p>Flowstate can use your webcam to guess what you enjoy, so it can shape the game around you. It is <strong>off</strong> until you turn it on, and your browser asks for your permission as well.</p>
+<p>When it is on, a face-tracking model (MediaPipe Face Landmarker, by Google) runs <strong>inside your browser, on your device</strong>. It reads:</p>
+<ul>
+<li>whether your face is there and turned towards the screen;</li>
+<li>how still you sit, how often you blink, whether you smile, and how close you sit;</li>
+<li>turning or tilting your head, if you use that to vote on a level;</li>
+<li>your heart rate (see below).</li>
+</ul>
+<p>From these it keeps a few numbers for each room or stretch of level you play, in the page's memory only. They are used to adjust the game and are gone when you close or reload the page. The game does not recognise who you are, and does not compare your face with anyone else's.</p>
+<p><strong>Nothing from the camera leaves your device.</strong> Video, pictures, face measurements and heart-rate readings are never uploaded, never stored, and never shared. The page is built so that it can only connect to this site, and the face model's files are served from this site too.</p>
+<p>The only camera-related thing saved is your choice of camera settings (for example, whether it is on and whether to show the heart rate), so they are the same next time.</p>
+
+<h2 id="heart-rate">Heart rate</h2>
+<p>With the camera on, Flowstate estimates your heart rate from tiny changes in the colour of your skin with each heartbeat. This is a rough estimate. Movement, lighting and the light from your screen all affect it.</p>
+<p><strong>It is not a medical device or a medical reading.</strong> Do not use it to make any decision about your health. Flowstate uses it only to guess which parts of the game you react to. It is shown on screen, kept in memory while you play, and never saved or sent anywhere.</p>
+<p>You can hide the heart rate under <em>Camera</em>, or turn the camera off altogether.</p>
+
+<h2 id="turning-off">Turning the camera off</h2>
+<ul>
+<li>Use <em>Camera</em> then <em>Turn camera off</em>. The camera stops straight away.</li>
+<li>You can also remove the site's camera permission in your browser's site settings (usually the icon beside the address bar).</li>
+</ul>
+
+<h2 id="on-your-device">What is saved on your device</h2>
+<p>Flowstate saves the following in your browser's local storage on this device. It is never sent to us.</p>
+<ul>
+<li>your game progress, including the Explore map you have uncovered;</li>
+<li>what the game has learned about the levels you like, and the game mechanics it has invented for you;</li>
+<li>your settings: graphics, sound levels, captions or spoken commentary, vibration, camera options and the last mode you played;</li>
+<li>a display name, if you set one for playing with a friend.</li>
+</ul>
+<p>This storage is needed for the game to remember you between visits, so it is not used for tracking and needs no cookie banner. To delete it, clear this site's data in your browser's settings. That also resets the game.</p>
+
+<h2 id="other">Other things that can involve third parties</h2>
+<ul>
+<li><strong>Spoken commentary.</strong> By default the game shows its commentary as captions. If you switch it to <em>spoken</em>, your browser reads the lines aloud. Some browser voices (often ones named "Online" or "Natural", or "Google" voices in Chrome) are run by the browser maker online, and your browser then sends the text of each line to that company to turn it into speech. The lines are the game's own commentary about play. Pick a voice without "Online" in its name, or keep captions, to avoid this.</li>
+<li><strong>Music you load.</strong> If you load a song to play along to, it is played and analysed inside your browser. It is not uploaded.</li>
+<li><strong>Hosting.</strong> This site is hosted on GitHub Pages, by GitHub. Like any website host, it may log technical details of each visit, such as your IP address, browser type and the time of the request, to run and protect its service. See <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>. We do not use these logs to track you.</li>
+</ul>
+
+<h2 id="children">Children</h2>
+<p>Flowstate collects no personal information from anyone, children included. Younger players should ask a parent or guardian before turning on the camera.</p>
+
+<h2 id="law">Legal basis and your rights</h2>
+<p>We do not receive any personal data from the game, so we hold none about you to show you, correct or delete. If data protection law where you live treats the in-browser camera processing as ours, we rely on your explicit consent, which you give by turning the camera on and can withdraw at any time by turning it off. You also have the right to complain to your local data protection authority.</p>
+
+<h2 id="changes">Changes</h2>
+<p>If the game changes what it does with the camera or with your data, this notice will be updated first, with a new date at the top.</p>
+
+<p class="muted">Third-party software used by the game is listed in the <a href="third-party-notices.html">third-party notices</a>.</p>
+</main>
+</body>
+</html>

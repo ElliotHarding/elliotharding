@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flowstate: third-party notices</title>
+<style>
+:root { color-scheme: light dark; --text: #1d2030; --muted: #5b6075; --bg: #fbfbfd; --line: #d9dceb; --accent: #4b55d6; }
+@media (prefers-color-scheme: dark) { :root { --text: #e6e8f2; --muted: #9aa0b8; --bg: #0b0d18; --line: #262a40; --accent: #8a93ff; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; }
+h1 { font-size: 1.8rem; line-height: 1.2; margin: 0 0 16px; }
+h2 { font-size: 1.2rem; margin: 2em 0 0.4em; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.muted { color: var(--muted); font-size: 0.92rem; }
+a { color: var(--accent); }
+code { font-size: 0.9em; }
+</style>
+</head>
+<body>
+<main>
+<h1>Third-party notices</h1>
+<p>Flowstate's own code uses no third-party libraries. The camera feature uses the software below.</p>
+
+<h2>MediaPipe Face Landmarker</h2>
+<p>Copyright Google LLC. Licensed under the Apache License, Version 2.0. Redistributed <strong>unmodified</strong>.</p>
+<table>
+<tr><th>Files</th><th>What they are</th><th>Source</th></tr>
+<tr><td><code>mediapipe/vision_bundle.mjs</code></td><td>MediaPipe Tasks Vision 1.2.3, the JavaScript library</td><td>npm package <code>@mediapipe/tasks-vision@1.2.3</code></td></tr>
+<tr><td><code>mediapipe/wasm/</code></td><td>Its WebAssembly runtime</td><td>The same npm package</td></tr>
+<tr><td><code>mediapipe/face_landmarker.task</code></td><td>Face Landmarker model (float16, version 1)</td><td>Google's MediaPipe model storage</td></tr>
+</table>
+<p>The full licence text is in <a href="mediapipe/LICENSE">mediapipe/LICENSE</a>, and in the game under <em>Camera</em> then <em>Licence</em>. It is also online at <a href="https://www.apache.org/licenses/LICENSE-2.0">apache.org/licenses/LICENSE-2.0</a>.</p>
+<p>The package ships no NOTICE file. Flowstate is not affiliated with or endorsed by Google.</p>
+
+<p class="muted">See also the <a href="privacy.html">privacy notice</a>.</p>
+</main>
+</body>
+</html>
